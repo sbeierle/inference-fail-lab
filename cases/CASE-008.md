@@ -46,3 +46,18 @@ To test Hypothesis #3 without vLLM, we built a subprocess-isolated diagnostic sc
   plan_a_programs_collected: []
   replay_done: output_matches true, max_abs_diff 0.0
   VERDICT: no eviction of plan A observed
+  ```
+**Hardware Verdict:**
+- Confirmed Point #1 (`plan_a_in_keep = false` in the foreign session's local `keep`).
+- Confirmed Hypothesis #3 and narrowed the upstream issue: `_Prepared.retained` (`preparation/types.py`) feeds `retained_program_keys()` into `evict_unretained()`, keeping plan-owned kernels resident across sessions. The actual victims unloaded under captured CUDA graphs are exclusively **kernels compiled outside any preparation plan** (`W4A16FusedMoeKernel`, `W4A16TopKSumKernel`, `_pack_topk_routes_sort_kernel`).
+- With job-level pre-existing program preservation patched onto `session.py` on the DGX Spark, vLLM survived **37 first-use preparations** (including `num_tokens=64`) across text and image requests with zero segfaults.
+
+---
+
+## 4. Upstream Fix Resolution (`flashinfer-ai/flashinfer#10034`)
+
+Upstream PR [`flashinfer-ai/flashinfer#10034`](https://github.com/flashinfer-ai/flashinfer/pull/10034) by `@yibol9768-alt` (*Reviewer Notes: "Builds directly on the root-cause analysis and SM121 validation notes shared by @thomaspons and @sbeierle in #9670"*) implements comprehensive ownership isolation (+1,242 / -41 lines across 4 files):
+
+- **Candidate-Scoped Cache & Pre-Hook Triton Discovery (`compile_plan.py`, `program_cache.py`):** Adds `cached_program_keys()`, `triton_cached_program_keys()`, and `_native_triton_jits()` (enumerating live `JITFunction` subclasses and installing the Triton hook before `advance()` takes its first snapshot so pre-hook Triton specializations are never misclassified as job-introduced).
+- **Step-Scoped Job Tracking & Isolated Nested Retention (`preparation/session.py`):** Tracks programs loaded strictly within `PreparationJob.advance()` steps alongside session-level `_external_programs` / `_released_programs`, and adds `retain_compiled_programs(isolated=True)` in `PreparationJob._instantiate()` so releasing a plan or rolling back a failed trial never clears an outer caller-owned retention scope.
+- **Test Coverage & Measurement Boundaries:** Validated locally on CPU (`13 / 13` eviction-isolation regression tests in `tests/experimental/b12x/preparation/test_program_eviction_isolation.py` and `175` core `b12x` unit tests passing). Includes 1 `SM12x` CUDA-graph end-to-end replay test awaiting maintainer GPU CI execution before merge.
