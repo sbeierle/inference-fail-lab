@@ -1,51 +1,74 @@
-# CASE-007: `sglang#51278` — AITER MLA Decode FP8 Split-Cap Bypass under CUDA Graph (`SGLANG_AITER_MLA_PERSIST=0`, MI355X / `gfx950`)
+# CASE-007: AMD MI355X (`gfx950`) FP8 MLA Decode Split-Cap Bypass under CUDA Graph
 
 - **Upstream Issue:** [`sgl-project/sglang#51278`](https://github.com/sgl-project/sglang/issues/51278)
-- **Target Hardware:** AMD Instinct MI355X (`gfx950`)
-- **Inspected Commits:** `sgl-project/sglang@21dae9b17ef1` / `ROCm/aiter@285579b6211b`
-- **Subsystem:** `python/sglang/srt/layers/attention/aiter_backend.py`, `forward_mla_rocm.py`, `aiter/mla.py`, `csrc/py_itfs_cu/asm_mla.cu`
-- **Verification Scope:** Static cross-repo source audit + unexecuted op-level reproducer (`harness/mla_qh16_fp8_split_repro.py`). **Not measured on MI355X bare-metal hardware.**
-- **Status:** `🟡 Open / Static Audit (Unmeasured on MI355X)`
+- **Related Upstream Fixes:** [`ROCm/aiter#7613`](https://github.com/ROCm/aiter/pull/7613) (`mgc = 128` alignment), [`ROCm/aiter#7617`](https://github.com/ROCm/aiter/pull/7617) (kernel race fix), [`sgl-project/sglang#52433`](https://github.com/sgl-project/sglang/pull/52433) (`gfx942` spin-off fix citing our reproducer v2)
+- **Target Hardware:** AMD Instinct MI355X (`gfx950`, CDNA3.5) & MI300X/MI308X (`gfx942`, CDNA3)
+- **Pinned Audit State:** `sglang` `21dae9b17ef1f505b68066e63a40ac5df686e9fe`, `ROCm/aiter` `285579b6211b0da30f35b91a890c29c823597cd1` (`amd-aiter 0.1.26.dev144`), `torch 2.11.0+rocm7.2`
+- **Status:** **CONFIRMED ON BARE METAL** (`gfx950` op-level & replay verification by `@peymanr`; `gfx942` server + 1319-question GSM8K verification in `#52433` by `@yuttian1`; awaiting SGLang Docker/submodule pin bump for `#7613`)
 
 ---
 
-## 1. Background & Reported Symptom
+## 1. Incident Summary
 
-In `sgl-project/sglang#51278`, running `DeepSeek-V2-Lite-Chat` (`num_head = 16`, `gqa_ratio = 16`, `page_size = 1`) on AMD MI355X (`gfx950`) with `--attention-backend aiter`, `--kv-cache-dtype fp8_e4m3`, CUDA Graph enabled (default), and `SGLANG_AITER_MLA_PERSIST=0`:
-- The first request produces valid output.
-- Subsequent requests progressively degrade into repetitive garbage (`0/50` on sequential GSM8K).
-- Enabling persistent mode (`SGLANG_AITER_MLA_PERSIST=1`, default) or switching to `bf16` KV cache eliminates the corruption.
-- No runtime exception or kernel-lookup abort occurs.
+On MI355X (`gfx950`), serving `deepseek-ai/DeepSeek-V2-Lite-Chat` (`16` query heads at TP1, `kv_lora_rank = 512`, `qk_rope_head_dim = 64` -> `QK_DIM = 576`, `V_DIM = 512`) with `--attention-backend aiter --kv-cache-dtype fp8_e4m3` and `SGLANG_AITER_MLA_PERSIST=0` produces a coherent response on the **first** request and then degrades across subsequent sequential requests into repeated-token garbage (`0 / 50` on greedy GSM8K).
+
+Both control configurations (`SGLANG_AITER_MLA_PERSIST=1` with FP8 KV, and `SGLANG_AITER_MLA_PERSIST=0` with BF16 KV) answer normally, isolating the fault to the **non-persistent FP8 MLA decode path under CUDA Graph**.
 
 ---
 
-## 2. Independent Source-Level Root-Cause Audit
+## 2. Static Cross-Layer Root-Cause Audit (Zero-Hardware Prediction)
 
-### A. Exact Kernel Resolution (`fp8` Q + `fp8` KV, `ps=0`)
-- `get_heuristic_kernel_mla` (`asm_mla.cu:164–219`) aborts hard with `AITER_CHECK(false, ... "cannot get heuristic kernel!")` when no exact catalog match exists, ruling out a missing-kernel failure.
-- On `gfx95` with `--attention-backend aiter`, `DeepSeek-V2-Lite` executes `_fused_rope_cat_and_cache` (`python/sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py:1116`, gate at `1342–1346`), where `q_out_dtype` matches the KV cache dtype (`fp8`) for `num_head != 12` (`472–480`).
-- With `SGLANG_AITER_MLA_PERSIST=0` (`_use_mla_ps_kernel = False`, `aiter_backend.py:189`), `work_meta_data=None` routes `mla_decode_fwd` (`aiter/mla.py:1170, 1307, 1371`) to the non-persistent two-stage path, resolving to `mla_a8w8_qh16_qseqlen1_gqaratio16.co` (`hsa/gfx950/mla/mla_asm.csv` row 14).
+Code inspection across `sgl-project/sglang` (`21dae9b1`) and `ROCm/aiter` (`285579b6`) traced the failure across the scheduler-to-kernel boundary:
 
-### B. Primary Candidate (H1): CUDA Graph Capacity Buffer Bypasses FP8 Split Cap
-1. With `PERSIST=0`, SGLang passes `num_kv_splits=None` (`aiter_backend.py:2979`), causing `get_meta_param` (`aiter/mla.py:1212`) to compute split counts from `total_kv = kv_indices.shape[0]` (`mla.py:1168`).
-2. `get_meta_param` (`mla.py:367–378`) enforces an fp8-specific cap (`splits <= ceil(avg_kv / 128)` for `nhead * qlen = 16`). In eager mode (`kv_indices` length = `seq_lens_sum`), this prevents empty splits.
-3. Under CUDA Graph replay, `kv_indices` points to `cuda_graph_kv_indices` (`aiter_backend.py:3995`), pre-allocated to `max_bs * max_context_len` (`3802`). The fp8 cap becomes a no-op and fixes the split count at capture time (typically `16` at `bs=1`).
-4. Stage 2 (`mla.py:224–226`) reduces `min(splits, cdiv(seq_len, 64))` splits (`valid_split_count` is not written by the `gfx950` kernel). If the `qh16` fp8 ASM kernel leaves trailing splits unwritten, Stage 2 reduces uninitialized `logits` / `attn_lse` buffers from the graph memory pool (`mla.py:1280, 1287`), causing step-to-step state leakage.
-5. **Precedent in AITER (`v4_nm`):** `mla_decode_fwd_v4_nm` explicitly instructs CUDA-graph callers with capacity-sized indices to pass explicit split counts (`mla.py:2372–2381`) and documents a prior `mgc` / kernel-tile mismatch (`mla.py:2643–2647`). The V3 `qh16` fp8 path lacks both safeguards.
+1. **Kernel Dispatch Resolution (`gfx950` vs. `gfx942`):**
+   On `gfx950`, DeepSeek-V2-Lite routes through `_fused_rope_cat_and_cache` (`python/sglang/srt/models/deepseek_common/attention_forward_methods/forward_mla_rocm.py:1116`, gate at `1342-1346`), where `q_out_dtype` matches the KV cache dtype unless `num_head == 12` (`472-480`). Decode `q` therefore arrives as `fp8`, resolving `fp8,fp8,gqa16,ps=0,qlen=1` to `mla_a8w8_qh16_qseqlen1_gqaratio16.co` (`hsa/gfx950/mla/mla_asm.csv`, row 14).
 
-### C. Secondary Candidate (H2): Unzeroed KV Row 0
-- `k_buffer_flat[0].zero_()` (`aiter_backend.py:2296–2306`) is gated behind `_use_mla_ps_kernel`. While the prefill path avoids index `0` noting `"the 0 location will be made nan in cuda graph capture mode"` (`aiter_backend.py:6124–6152`), whether the non-persistent `a8w8` decode kernel reads row `0` for masked lanes is unverified from source alone.
+2. **Primary Mechanism — Split-Cap Bypass & Stage-2 Over-Read (`Candidate 1`):**
+   - With `SGLANG_AITER_MLA_PERSIST=0`, SGLang passes `num_kv_splits=None` (`aiter_backend.py:2979`), so `get_meta_param` (`aiter/mla.py:1212`) derives the split count from `total_kv = kv_indices.shape[0]` (`mla.py:1168`).
+   - Its FP8-only cap (`mla.py:367-378`: `splits <= ceil(avg_kv / 128)` for `nhead * qlen = 16`) works in eager mode where `kv_indices` has length `seq_lens_sum`.
+   - Under **CUDA Graph**, SGLang passes `cuda_graph_kv_indices` (`aiter_backend.py:3995`), pre-allocated to `max_bs * max_context_len` (`3802`). The FP8 cap becomes a no-op and fixes `num_kv_splits = 16` at capture time.
+   - While Stage 1 writes partial outputs in **128-token tiles** (`cdiv(L, 128)` splits), Stage 2 reduces `min(splits, cdiv(L, mgc=64))` splits (`mla.py:224-226`; `valid_split_count` is not written by the `gfx950` non-persistent kernel). For sequence lengths **`65 <= L <= 1920`**, Stage 2 merges more splits than Stage 1 populated, folding stale `logits` / `attn_lse` data from the reused CUDA Graph memory pool into the output. (By contrast, the `qh64` FP8 path already aligns `mgc` to the kernel tile at `mla.py:1234-1242`.)
 
----
-
-## 3. Diagnostic Harness (`harness/mla_qh16_fp8_split_repro.py`)
-
-Added an unexecuted op-level reproducer (`v2`) targeting `mla_decode_fwd` directly without starting an SGLang server:
-- Uses a `TorchFunctionMode` (`PoisonEmpty`) to fill every float `torch.empty()` inside `mla_decode_fwd` with `NaN` (avoiding PyTorch caching allocator small-pool vs. large-pool isolation).
-- Evaluates four arms: **(A)** `fp8` exact vs. capacity-padded `kv_indices`, **(B)** `fp8` forced `num_kv_splits` + `num_kv_splits_indptr`, **(C)** `bf16` control, and **(D)** `NaN` injected into unused KV row `0`.
+3. **Secondary Hazard — Masked KV Row-0 Read (`Candidate 2`):**
+   `k_buffer_flat[0].zero_()` (`aiter_backend.py:2296-2306`) is gated behind `_use_mla_ps_kernel`, leaving KV row 0 unzeroed when `PERSIST=0`.
 
 ---
 
-## 4. Forensic Conclusion
+## 3. Standalone Diagnostic Harness (`mla_qh16_fp8_split_repro.py` v2)
 
-Cross-repo static inspection traced a silent interaction across CUDA Graph metadata buffers (SGLang), split-count heuristics (AITER Python), and binary ASM kernel tiling (ROCm AITER) without requiring `gfx950` hardware access. Isolated diagnostic tests and an op-level reproducer were posted upstream for hardware verification by the issue author.
+Posted in `sglang#51278` to separate the two candidates directly at the `mla_decode_fwd` op boundary against an FP32 reference (`NHEAD=16, QK_DIM=576, V_DIM=512`), using a `PoisonEmpty(TorchFunctionMode)` context to fill internal `torch.empty` float allocations with `NaN`:
+
+- **Arm A:** FP8 `q`/KV with exact vs. padded `kv_indices` (`160 * 4096`), testing whether `cuda_graph_kv_indices` padding triggers the Stage-2 over-read across `65 <= L <= 1920`.
+- **Arm B:** FP8 `q`/KV with exact indices and forced `(num_kv_splits, num_kv_splits_indptr)`, isolating the Stage-2 `mgc=64` vs. `TILE=128` mismatch without index padding.
+- **Arm C:** BF16 `q`/KV positive/negative control.
+- **Arm D:** Explicit FP8 `NaN` byte injected into unused KV row 0 (`poison=False`), testing whether the non-persistent kernel reads row 0 on masked lanes. *(Documented caveat: in v2, only `exact` rows in Arm D are isolated from prior NaN workspace reuse across the allocator pool.)*
+
+---
+
+## 4. Bare-Metal Confirmation & Spin-Off Impact
+
+### 4.1 MI355X (`gfx950`) Hardware Verification (`@peymanr`, `sglang#51278`)
+Independent measurements on an MI355X (`gfx950`) across `aiter@285579b6` and `aiter@581579ab` (relative error threshold `> 0.15` vs. FP32 reference or `NaN`/`Inf`) confirmed every part of the static prediction:
+
+| Experiment on MI355X (`gfx950`) | Stock `aiter` (`285579b6` & `581579ab`) | With `mgc = 128` (`ROCm/aiter#7613`) |
+| :--- | :--- | :--- |
+| **CUDA Graph replay — Request 1 (fresh pool)** | **0 / 64** wrong | **0 / 64** wrong |
+| **CUDA Graph replay — Later requests without stale split** | **0 / 132** wrong | **0 / 132** wrong |
+| **CUDA Graph replay — Later requests (`65 <= L <= 1920`) hitting stale splits** | **442 / 444** wrong | **0 / 444** wrong (same speed) |
+| **Two-call buffer reuse (Call A = 2048 tok -> Call B = 65..1920 tok, padded)** | **208 / 208** wrong | **0 / 208** wrong |
+| **Stale-merge analytical model agreement** | **288 / 288** match | N/A |
+| **Arm D — `NaN` placed in unused KV row 0 (`exact`)** | **16 / 16** `NaN` outputs | Row-0 read confirmed (orthogonal to `#51278`) |
+
+**Why Request 1 stayed coherent:** On the first request after server startup, the CUDA Graph split buffers contain clean/zeroed memory; once a longer request populates higher split slots, any subsequent shorter request in `65 <= L <= 1920` merges those leftover partial logits and `attn_lse` values into its own attention output.
+
+### 4.2 `gfx942` Startup Crash & Citation in Fix PR `sglang#52433` (`@yuttian1`)
+While retesting `#51278` on MI308X (`gfx942`), `@yuttian1` hit an immediate startup crash (`get_heuristic_kernel_mla: cannot get heuristic kernel! q_type:bf16 kv_type:fp8 gqa:16 ps:0 ... qseqlen:1`): because `_fused_rope_cat_and_cache` is gated on `_use_aiter_gfx95`, `gfx942` keeps decode `q` in `bf16`, for which `hsa/gfx942/mla/mla_asm.csv` only provides a persistent kernel (`mla_a16w8_qh16_m16x4_n16x1_coex0_mask1_ps`).
+
+PR [`sgl-project/sglang#52433`](https://github.com/sgl-project/sglang/pull/52433) adds `_keep_mla_ps_without_nps_kernel()` to keep the persistent kernel active with a warning on `gfx942` (validated on 1,319 GSM8K questions: `69.60%` mean accuracy vs. `69.90%` `PERSIST=1` control, `0` repeated-token collapses) and **explicitly cites our op-level reproducer v2 from `#51278`** (masked row-0 read + unscaled `float8_e4m3fnuz` saturation risk above `240`) as the engineering rationale for not casting `q` to `fp8` on `gfx942`.
+
+---
+
+## 5. Measurement Boundaries & Open Items
+
+- **Measured on bare metal:** Op-level CUDA-Graph replay and two-call buffer reuse on MI355X (`gfx950`) by `@peymanr`; full end-to-end server GSM8K (`1319` concurrent + `50` sequential greedy) on MI308X (`gfx942`) by `@yuttian1`.
+- **Not yet measured:** End-to-end SGLang server GSM8K run on MI355X (`gfx950`) with a full ROCm container image pinning both `ROCm/aiter#7613` (`mgc = 128`) and `ROCm/aiter#7617` (separate kernel race fix: `225 / 512` wrong stock -> `0 / 512` fixed). `docker/rocm.Dockerfile` still pins `285579b6` / `581579ab` on `main`.
