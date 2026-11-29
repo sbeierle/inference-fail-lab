@@ -25,10 +25,10 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 
 | Case | Target | Subsystem | What was observed | Status |
 |---|---|---|---|---|
-| [**CASE-012**](cases/CASE-012.md) | NVIDIA Multi-GPU (`SM90` / `SM100`) | FlashInfer `MixedCommHandler.init_nvshmem()` (`mnnvl.py`), issue `#10120` | **Pure-NCCL CPU Tensor Broadcast Failure (PR `#10126`):** Isolated `dist.broadcast(uid)` failure when `ProcessGroup` uses pure `backend="nccl"` (masked in CI by `cpu:gloo,cuda:nccl` hybrid groups); staged `uid` on CUDA for broadcast and copied back to CPU for NVSHMEM init. | ?? PR `#10126` Open (Static + Mock Audit) |
-| [**CASE-011**](cases/CASE-011.md) | NVIDIA Hopper / Blackwell (`SM90+`) | vLLM `dsv3_fused_a_gemm.cu` (`fused_a_gemm_kernel`), issue `#70568` | **Warp-Uniform `mbarrier.init` PTX UB (PR `#70651`):** Traced concurrent 32-lane barrier initialization under `if (warp_idx == 4)` violating PTX ISA ?9.7.13.15.9; restricted init to lane 0 (`threadIdx.x % 32 == 0`). | ?? PR `#70651` Open (Static PTX Audit) |
-| [**CASE-010**](cases/CASE-010.md) | NVIDIA Blackwell (`B200` / `SM100`) | SGLang QSA (`qsa_kv_pool.py`, `metadata.py`, `graph_metadata.py`, `qsa_indexer.py`), issue `#51009` | **Pending Index-Key Ring Overwrite under MTP (PR `#53947`):** Defined `qsa_pending_ring_size(compress_ratio) = max(16, 4 * ratio)` across eager, Triton graph-metadata, and Mooncake PD paths; verified `3/3` CPU unit tests (`harness/run_qsa_ring_test.py`). | ?? PR `#53947` Open (CPU-Verified) |
-| [**CASE-009**](cases/CASE-009.md) | AMD CDNA3 (`gfx942` / MI300X) | SGLang ROCm FP8 (`fp8_kernel.py`), issue `#53652` | **Native FP8 Quant Padding Mismatch (`17` vs `M`, PR `#53942`):** Isolated `SGLANG_USE_AITER=0` crash at `2 <= M <= 16` to unguarded `.copy_()` into `num_token_padding=17` buffers; sliced `:M` writes, zeroed `[M:]` tail, verified `60/60` on CPU (`harness/repro_53652_fp8_padding.py`). | ?? PR `#53942` Open (CPU-Verified) |
+| [**CASE-012**](cases/CASE-012.md) | NVIDIA Multi-GPU (`SM90` / `SM100`) | FlashInfer `MixedCommHandler.init_nvshmem()` (`mnnvl.py`), issue `#10120` | **Pure-NCCL CPU Tensor Broadcast Failure (PR `#10126`):** Isolated `dist.broadcast(uid)` failure when `ProcessGroup` uses pure `backend="nccl"` (masked in CI by `cpu:gloo,cuda:nccl` hybrid groups); staged `uid` on CUDA for broadcast and copied back to CPU for NVSHMEM init. | 🟡 PR `#10126` Open (Static + Mock Audit) |
+| [**CASE-011**](cases/CASE-011.md) | NVIDIA Hopper / Blackwell (`SM90+`) | vLLM `dsv3_fused_a_gemm.cu` (`fused_a_gemm_kernel`), issue `#70568` | **Warp-Uniform `mbarrier.init` PTX UB (PR `#70651`):** Traced concurrent 32-lane barrier initialization under `if (warp_idx == 4)` violating PTX ISA §9.7.13.15.9; restricted init to lane 0 (`threadIdx.x % 32 == 0`). | 🟡 PR `#70651` Open (Static PTX Audit) |
+| [**CASE-010**](cases/CASE-010.md) | NVIDIA Blackwell (`B200` / `SM100`) | SGLang QSA (`qsa_kv_pool.py`, `metadata.py`, `graph_metadata.py`, `qsa_indexer.py`), issue `#51009` | **Pending Index-Key Ring Overwrite under MTP (PR `#53947`):** Defined `qsa_pending_ring_size(compress_ratio) = max(16, 4 * ratio)` across eager, Triton graph-metadata, and Mooncake PD paths; verified `3/3` CPU unit tests (`harness/run_qsa_ring_test.py`). | 🟡 PR `#53947` Open (CPU-Verified) |
+| [**CASE-009**](cases/CASE-009.md) | AMD CDNA3 (`gfx942` / MI300X) | SGLang ROCm FP8 (`fp8_kernel.py`), issue `#53652` | **Native FP8 Quant Padding Mismatch (`17` vs `M`, PR `#53942`):** Isolated `SGLANG_USE_AITER=0` crash at `2 <= M <= 16` to unguarded `.copy_()` into `num_token_padding=17` buffers; sliced `:M` writes, zeroed `[M:]` tail, verified `60/60` on CPU (`harness/repro_53652_fp8_padding.py`). | 🟡 PR `#53942` Open (CPU-Verified) |
 | [**CASE-008**](cases/CASE-008.md) | NVIDIA Blackwell (`GB10` / SM121) | FlashInfer `[b12x]` (`preparation/session.py`, `program_cache.py`, `preparation/types.py`), issue `#9670` | **Planless Kernel Eviction & `cuGraphLaunch` Segfault (SM121 Harness Verified):** Reporter ran our child-process harness `repro_9670.py` on unpatched GB10 (`removed_total=0`, `plan_a_in_keep=false`), proving `_Prepared.retained` (`retained_program_keys()`) protects plan-bound kernels across sessions and confirming our Hypothesis #3: the `cuModuleUnload` segfault exclusively hits planless, cache-only kernels (`W4A16FusedMoeKernel`, `W4A16TopKSumKernel`, `_pack_topk_routes_sort_kernel`) captured in CUDA graphs. Reporter's per-job `PreparationJob.__init__` snapshot patch passed on GB10 (5 requests, 37 first-use preps, zero crashes); upstream contract decision pending. | 🟡 Open / Scope Narrowed on SM121 |
 | [**CASE-007**](cases/CASE-007.md) | AMD CDNA3.5 (`gfx950` / MI355X) | SGLang + ROCm AITER (`aiter_backend.py`, `forward_mla_rocm.py`, `aiter/mla.py`, `asm_mla.cu`), issue `#51278` | **FP8 MLA Decode Split-Cap Bypass under CUDA Graph (Static Audit):** Verified `DeepSeek-V2-Lite` (`gqa=16`) routes to `mla_a8w8_qh16_qseqlen1_gqaratio16.co` (`ps=0`). Identified `cuda_graph_kv_indices` (`max_bs * max_context_len`) bypassing `get_meta_param`'s fp8 split cap, causing Stage 2 (`mgc=64`) to reduce uninitialized graph-pool buffers (`logits`/`attn_lse`); added `PoisonEmpty` op reproducer (`v2`) and row-0 zeroing isolation tests. | 🟡 Open / Static Audit (Unmeasured on MI355X) |
 | [**CASE-006**](cases/CASE-006.md) | AMD CDNA2 (`gfx90a` / MI250X) & CDNA3/3.5 (`gfx942`/`gfx950`) | vLLM `wvSplitK` (`skinny_gemms_wvsplitk.cu`, `WVSPLIT_TILE_GENERIC`), issue `#67110` | **BF16 Register-Spill Regression at `N∈{3,5}`:** Isolated a 14% end-to-end decode slowdown at 5 concurrent requests on MI250X to unpadded LM-head dispatch (`124160x5120`, 8.17x slower than hipBLASLt) and traced it to missing VGPR budget guards in `WVSPLIT_TILE_GENERIC`. Upstream PR `#66444` (`3e469e9`, merged into `main`) pinned wave64 `bf16 N=5` to `YTILE=2, UNRL=2` (0 B/lane spill, 1.7–3.3x on MI300X, 1.7–5.7x on MI355X, bit-identical); `N=3` and untimed `gfx90a` residual spills remain open. | 🟢 Merged (`#66444` for `N=5`) / 🟡 `N=3` & `gfx90a` Open |
@@ -40,7 +40,7 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 
 ---
 
-## ?? CASE-012: FlashInfer `#10120` ? `MixedCommHandler.init_nvshmem()` CPU Tensor Broadcast under Pure-NCCL ProcessGroup (PR `#10126`)
+## 🔍 CASE-012: FlashInfer `#10120` — `MixedCommHandler.init_nvshmem()` CPU Tensor Broadcast under Pure-NCCL ProcessGroup (PR `#10126`)
 
 **Background.** `flashinfer-ai/flashinfer#10120` reported that initializing `MixedCommHandler` over a pure `backend="nccl"` `ProcessGroup` fails inside `init_nvshmem()` with `RuntimeError: No backend type associated with device type cpu`.
 
@@ -48,15 +48,15 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 
 ---
 
-## ?? CASE-011: vLLM `#70568` ? `fused_a_gemm_kernel` Warp-Uniform `mbarrier.init` PTX Undefined Behavior (PR `#70651`)
+## 🔍 CASE-011: vLLM `#70568` — `fused_a_gemm_kernel` Warp-Uniform `mbarrier.init` PTX Undefined Behavior (PR `#70651`)
 
 **Background.** `vllm-project/vllm#70568` flagged a shared-memory race / undefined behavior hazard in DeepSeek-V3 skinny GEMM (`csrc/dsv3_fused_a_gemm.cu`) on Hopper/Blackwell (`SM90+`).
 
-**Root Cause & Upstream Fix (`vllm-project/vllm#70651`).** Because `warp_idx` is warp-uniform (`__shfl_sync(0xffffffff, threadIdx.x / 32, 0)`), guarding `initialize_barrier(...)` only with `if (warp_idx == 4)` caused all 32 threads in warp 4 (`t128..t159`) to execute `mbarrier.init.shared::cta.b64` concurrently on the same shared-memory barriers, violating PTX ISA ?9.7.13.15.9. PR `#70651` restricts barrier initialization to lane 0 (`if (warp_idx == 4 && threadIdx.x % 32 == 0)`) ahead of `__syncthreads()` (static PTX audit; GPU CI pending). See full case report: [`cases/CASE-011.md`](cases/CASE-011.md).
+**Root Cause & Upstream Fix (`vllm-project/vllm#70651`).** Because `warp_idx` is warp-uniform (`__shfl_sync(0xffffffff, threadIdx.x / 32, 0)`), guarding `initialize_barrier(...)` only with `if (warp_idx == 4)` caused all 32 threads in warp 4 (`t128..t159`) to execute `mbarrier.init.shared::cta.b64` concurrently on the same shared-memory barriers, violating PTX ISA §9.7.13.15.9. PR `#70651` restricts barrier initialization to lane 0 (`if (warp_idx == 4 && threadIdx.x % 32 == 0)`) ahead of `__syncthreads()` (static PTX audit; GPU CI pending). See full case report: [`cases/CASE-011.md`](cases/CASE-011.md).
 
 ---
 
-## ?? CASE-010: SGLang `#51009` ? Qwen3.8-Flash-Next QSA Pending Index-Key Ring Overwrite under MTP (PR `#53947`)
+## 🔍 CASE-010: SGLang `#51009` — Qwen3.8-Flash-Next QSA Pending Index-Key Ring Overwrite under MTP (PR `#53947`)
 
 **Background.** `sgl-project/sglang#51009` reported that on NVIDIA B200 (`SM100`), `Qwen3.8-Flash-Next` with Qwen Sparse Attention (QSA) and EAGLE/MTP speculative decoding corrupts compressed index keys whenever a verify or draft-extend window crosses a 4-token compression boundary.
 
@@ -64,7 +64,7 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 
 ---
 
-## ?? CASE-009: SGLang `#53652` ? ROCm `SGLANG_USE_AITER=0` Native FP8 Quant Fallbacks with Token Padding (PR `#53942`)
+## 🔍 CASE-009: SGLang `#53652` — ROCm `SGLANG_USE_AITER=0` Native FP8 Quant Fallbacks with Token Padding (PR `#53942`)
 
 **Background.** `sgl-project/sglang#53652` reported that serving `Qwen3.5` MoE FP8 on AMD MI300X (`gfx942`) with `SGLANG_USE_AITER=0` crashes during CUDA/HIP graph capture at `batch_size > 1` (`17` vs `6` tensor size mismatch) and fails under concurrent eager decode, while working at `batch_size = 1`.
 
@@ -176,6 +176,7 @@ An earlier version described Triton compile aborts for head sizes 96 / 192 and b
 ├── results/           # Raw logs of 80/80 runs on gfx1100
 ├── telemetry/         # Run logs and GPU fault monitors
 └── setup_env.sh       # Environment configuration
+```
 
 👤 Author
 Stefan Beierle, independent AI systems researcher and failure analyst
