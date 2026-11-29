@@ -4,3 +4,17 @@ __pycache__/
 .venv/
 data/*.db
 logs/*.log
+.venv312/
+*.patch
+PR_BODY.md
+data/
+upstream/
+telemetry/
+*.db
+analysis/
+harness/
+recon/
+tests/
+results/
+run_pipeline.py
+*.txt
