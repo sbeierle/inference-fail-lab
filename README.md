@@ -182,3 +182,13 @@ An earlier version described Triton compile aborts for head sizes 96 / 192 and b
 Stefan Beierle, independent AI systems researcher and failure analyst
 
 Focus: mechanistic LLM activation steering, air-gapped serving infrastructure, accelerator telemetry
+
+---
+
+## ?? Independent Runtime Audits & Failure Triage
+
+Available for independent cross-layer runtime audits, failure triage, and pre-deployment kernel-path verification across **NVIDIA CUDA** (`Blackwell`, `Hopper`, `MNNVL`, `FlashInfer`) and **AMD ROCm** (`CDNA`, `RDNA`, `AITER`) serving stacks (`vLLM`, `SGLang`, `TensorRT-LLM`).
+
+- **Direct Contact:** `stefan.beierle@pm.me`
+- **LinkedIn:** [linkedin.com/in/stefan-beierle](https://www.linkedin.com/in/stefan-beierle/)
+- **ORCID:** [0009-0005-8512-3839](https://orcid.org/0009-0005-8512-3839)
