@@ -20,3 +20,5 @@ cases/case_*.md
 cases/README.md
 repro_*.py
 run_qsa_ring_test.py
+!harness/repro_53652_fp8_padding.py
+!harness/run_qsa_ring_test.py
