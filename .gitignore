@@ -16,3 +16,7 @@ upstream/
 PR_BODY.md
 requirements.txt
 run_pipeline.py
+cases/case_*.md
+cases/README.md
+repro_*.py
+run_qsa_ring_test.py
