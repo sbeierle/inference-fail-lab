@@ -1,5 +1,8 @@
 # CASE-008: NVIDIA Blackwell (`GB10` / `SM121`) FlashInfer `[b12x]` Unplanned Kernel Eviction & `cuGraphLaunch` Segfault
 
+? [Full Case Registry](../README.md)  
+**Verified by:** `@thomaspons` (DGX Spark `SM121` ? `repro_9670.py` run) & `@yibol9768-alt` (cited in Reviewer Notes of `flashinfer-ai/flashinfer#10034`)
+
 - **Upstream Issue:** [`flashinfer-ai/flashinfer#9670`](https://github.com/flashinfer-ai/flashinfer/issues/9670)
 - **Upstream Fix PR:** [`flashinfer-ai/flashinfer#10034`](https://github.com/flashinfer-ai/flashinfer/pull/10034) (*"fix(b12x): isolate program eviction to session-owned and job-introduced programs"* — cites `@thomaspons` and `@sbeierle` in **Reviewer Notes**)
 - **Related Caller Workarounds:** `vllm-project/vllm#64766`, `vllm-project/vllm#66277` (and related SM120 stack report `vllm-project/vllm#54331`)

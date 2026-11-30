@@ -1,5 +1,7 @@
 # CASE-005: FlashInfer AllReduce Fusion Dispatch & Eager Execution Skew on GB300 NVL
 
+? [Full Case Registry](../README.md)
+
 ## Metadata
 - **Target Hardware:** NVIDIA GB300 NVL (SM 10.3), 4-rank TP4 (Single Node / MNNVL)
 - **Software Stack:** CUDA 13.0, FlashInfer 0.7.1rc5, vLLM GB300 Serving Recipes

@@ -1,5 +1,7 @@
 # CASE-003: Triton decode compile aborts (withdrawn as a vLLM bug)
 
+? [Full Case Registry](../README.md)
+
 **Status: ⚪ Withdrawn.** The aborts came from our own harness, not from vLLM's launcher.
 
 | Symptom we saw | What it actually was |

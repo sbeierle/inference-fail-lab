@@ -1,5 +1,8 @@
 # CASE-006: vLLM `#67110` — ROCm `wvSplitK` VGPR Register Spills at Odd Skinny Batches ($N \in \{3, 5\}$)
 
+? [Full Case Registry](../README.md)  
+**Verified by:** `@XiaobingSuper` (AMD/vLLM ? `N=5` VGPR-spill fix merged in `vllm-project/vllm#66444`)
+
 - **Target Hardware:** AMD Instinct MI250X (`gfx90a`, 110 CUs per GCD, LUMI-G / HPE Cray EX) & AMD Instinct MI355X (`gfx950`, 256 CUs)
 - **Subsystem:** vLLM ROCm Unquantized Linear Dispatch (`rocm_unquantized_gemm_impl` in `vllm/model_executor/layers/utils.py`) $\rightarrow$ `wvSplitK` (`csrc/rocm/skinny_gemms_wvsplitk.cu`, `WVSPLIT_TILE_GENERIC`)
 - **Upstream References:**

@@ -1,5 +1,8 @@
 # CASE-007: AMD MI355X (`gfx950`) FP8 MLA Decode Split-Cap Bypass under CUDA Graph
 
+? [Full Case Registry](../README.md)  
+**Verified by:** `@peymanr` (AMD/SGLang ? H1 confirmed on bare-metal MI355X `gfx950`, `442/444` failing vs `0/444` with `ROCm/aiter#7613`)
+
 - **Upstream Issue:** [`sgl-project/sglang#51278`](https://github.com/sgl-project/sglang/issues/51278)
 - **Related Upstream Fixes:** [`ROCm/aiter#7613`](https://github.com/ROCm/aiter/pull/7613) (`mgc = 128` alignment), [`ROCm/aiter#7617`](https://github.com/ROCm/aiter/pull/7617) (kernel race fix), [`sgl-project/sglang#52433`](https://github.com/sgl-project/sglang/pull/52433) (`gfx942` spin-off fix citing our reproducer v2)
 - **Target Hardware:** AMD Instinct MI355X (`gfx950`, CDNA3.5) & MI300X/MI308X (`gfx942`, CDNA3)
