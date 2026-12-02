@@ -75,3 +75,10 @@ PR [`sgl-project/sglang#52433`](https://github.com/sgl-project/sglang/pull/52433
 
 - **Measured on bare metal:** Op-level CUDA-Graph replay and two-call buffer reuse on MI355X (`gfx950`) by `@peymanr`; full end-to-end server GSM8K (`1319` concurrent + `50` sequential greedy) on MI308X (`gfx942`) by `@yuttian1`.
 - **Not yet measured:** End-to-end SGLang server GSM8K run on MI355X (`gfx950`) with a full ROCm container image pinning both `ROCm/aiter#7613` (`mgc = 128`) and `ROCm/aiter#7617` (separate kernel race fix: `225 / 512` wrong stock -> `0 / 512` fixed). `docker/rocm.Dockerfile` still pins `285579b6` / `581579ab` on `main`.
+
+## Update (2026-12-02): Bare-Metal MI355X Confirmation (`@peymanr`)
+- Independent op-level runs on MI355X (`gfx950`) confirmed **Candidate 1 (`H1`)** quantitatively:
+  - Graphed sequence replay with padded `cuda_graph_kv_indices`: first request `0/64` wrong; subsequent requests hitting stale splits failed **`442/444`** checks on both `aiter@285579b6` and `aiter@581579ab` (specifically when a `65..1920`-token request followed a longer request).
+  - Two-call non-graphed reproducer (`2048` tokens followed by `65..1920` tokens reusing split buffers with padded indices): **`208/208` wrong**, dropping to **`0/208`** when `mgc = 128` (`ROCm/aiter#7613`), exact indices, zeroed buffers, or `bf16` was used.
+  - Secondary finding from Arm D also confirmed: non-persistent `qh16` fp8 kernel does read KV row 0 (`16/16` NaN when poisoned), though stale split merging alone accounts for the GSM8K degradation.
+- Remaining SGLang action: bump `docker/rocm.Dockerfile` `gfx950` AITER pins to include `ROCm/aiter#7613` (and race fix `ROCm/aiter#7617`).
