@@ -25,6 +25,9 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 
 | Case | Target | Subsystem | What was observed | Status |
 |---|---|---|---|---|
+| [**CASE-016**](cases/CASE-016.md) | Disaggregated P/D (RTX 4090 / Hybrid GDN) | vLLM `MooncakeConnector` + `mamba_utils.py`, issue `#71281` | **One-Sided MTP Hybrid GDN Conv-State Byte Mismatch (`528` vs. `544`):** Proved that `Qwen/Qwen3.5-4B` derives `528 * 4096` (`2,162,688 B`, `num_spec=0`) vs. `544 * 4096` (`2,228,224 B`, `num_spec=4`) from GDN conv-state shape `(8192, 3+n)`; confirmed by issue author downstream. | 🟢 Root Cause Confirmed by Author (`#71281`) |
+| [**CASE-015**](cases/CASE-015.md) | OpenTelemetry gRPC Collector (CPU / Network) | vLLM `vllm/tracing/otel.py` (`get_span_exporter`), issue `#71292` | **OTLP gRPC Hardcoded `insecure=True` Override (PR `#71294`):** Removed unconditional `insecure=True` so `OTEL_EXPORTER_OTLP_*_INSECURE=false` enables TLS while preserving plaintext default for scheme-less `host:port` endpoints (`9/9` unit tests + A/B regression verified). | 🟡 PR `#71294` Open (`9/9` A/B Verified) |
+| [**CASE-014**](cases/CASE-014.md) | Benchmarking / Trace Replay (CPU) | NVIDIA TensorRT-LLM `trace_replay/metrics.py`, issue `#23077` | **Steady-State Window End in Completion Order (PR `#23140`):** Fixed `compute_steady_state_window` to select `end_s` from `sorted(session_end_offset_s)[n_sessions - excl_count]` instead of admission rank (`10.0s -> 4.0s` on out-of-order jobs); approved by NVIDIA collaborator (`3/3` passed). | 🟡 PR `#23140` Approved by Maintainer |
 | [**CASE-013**](cases/CASE-013.md) | OpenRouter API Gateway (CPU / HTTP) | LiteLLM `openrouter/image_generation` & `image_edit`, issue `#55498` | **Dedicated Image-Only Routing & `input_references` Contract (PR `#55509`):** Inverted routing so all 57 OpenRouter image-only models target `POST /api/v1/images` by default; proved `/images/edits` returns `404` vs. `401` on `/images`, implemented `input_references` edit schema per `openapi.json`, verified `107/107` unit tests + `respx` E2E dry run. | 🟡 PR `#55509` Open (`107/107` + OpenAPI Verified) |
 | [**CASE-012**](cases/CASE-012.md) | NVIDIA Multi-GPU (`SM90` / `SM100`) | FlashInfer `MixedCommHandler.init_nvshmem()` (`mnnvl.py`), issue `#10120` | **Pure-NCCL CPU Tensor Broadcast Failure (PR `#10126`):** Isolated `dist.broadcast(uid)` failure when `ProcessGroup` uses pure `backend="nccl"` (masked in CI by `cpu:gloo,cuda:nccl` hybrid groups); staged `uid` on CUDA for broadcast and copied back to CPU for NVSHMEM init. | 🟡 PR `#10126` Open (Static + Mock Audit) |
 | [**CASE-011**](cases/CASE-011.md) | NVIDIA Hopper / Blackwell (`SM90+`) | vLLM `dsv3_fused_a_gemm.cu` (`fused_a_gemm_kernel`), issue `#70568` | **Warp-Uniform `mbarrier.init` PTX UB (PR `#70651`):** Traced concurrent 32-lane barrier initialization under `if (warp_idx == 4)` violating PTX ISA §9.7.13.15.9; restricted init to lane 0 (`threadIdx.x % 32 == 0`). | 🟡 PR `#70651` Open (Static PTX Audit) |
@@ -38,6 +41,33 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 | [**CASE-003**](cases/CASE-003.md) | AMD RDNA3 (`gfx1100`) | Triton decode kernel, direct call | Compile aborts, traced to our harness, not to the vLLM launcher | ⚪ Withdrawn as a vLLM bug |
 | **CASE-002** | NVIDIA Blackwell (`GB300` / SM 10.3) | vLLM `TRITON_MLA` | Batch invariance violation via chunked LSE rescaling | 🟡 Triage (no standalone report file yet) |
 | [**CASE-001**](cases/CASE-001.md) | NVIDIA Grace-Blackwell (`GB10`) | Chunked prefill scheduler | Deadlock on `FULL_AND_PIECEWISE` attention | 🟡 Benchmarking, not re-reviewed in this revision |
+
+---
+
+## 🔍 CASE-016: vLLM `#71281` — Mooncake PD with One-Sided MTP Hybrid GDN Conv-State Mismatch (`528` vs. `544`)
+
+**Background.** `vllm-project/vllm#71281` reported that serving `Qwen/Qwen3.5-4B` (hybrid Gated DeltaNet + Full Attention, `TP=PP=1`) over `MooncakeConnector` with Decode-only MTP (`num_speculative_tokens=4` on D, `0` on P) passes startup on both roles, then fails on the first request with `Mooncake KV region length mismatch for homogeneous TP at region 0: local=2162688, remote=2228224` (`528 * 4096` vs. `544 * 4096`).
+
+**Root Cause & Byte Derivation (`main` @ `429733c`).** Traced the mismatch to the GDN convolution state shape `(conv_dim, conv_kernel - 1 + num_spec)` in `mamba_utils.py` (`qwen3_5.py` passes `speculative_config.num_speculative_tokens`):
+- **Prefill (`num_spec=0`):** conv state `8192 × 3 × 2 B = 49,152 B` + SSM state `2,097,152 B` = `2,146,304 B` / `4096 B/token` = `524` -> rounded to multiple of 16 = **`528`** (`2,162,688 B`).
+- **Decode (`num_spec=4`):** conv state `8192 × 7 × 2 B = 114,688 B` + SSM state `2,097,152 B` = `2,211,840 B` / `4096 B/token` = `540` -> rounded to multiple of 16 = **`544`** (`2,228,224 B`).
+- **Confirmed Downstream Impact:** Issue author `@Luo-root` confirmed the exact derivation, rejected `--block-size` forcing workarounds (since internal `(8192, 3)` vs. `(8192, 7)` conv shapes remain incompatible), and added a hybrid-model admission guard downstream. See full case report: [`cases/CASE-016.md`](cases/CASE-016.md).
+
+---
+
+## 🔍 CASE-015: vLLM `#71292` — OTLP gRPC Exporter Hardcoded `insecure=True` Override (PR `#71294`)
+
+**Background.** `vllm-project/vllm#71292` reported that `get_span_exporter()` in `vllm/tracing/otel.py` forced plaintext gRPC by unconditionally passing `insecure=True` to `OTLPGrpcExporter`.
+
+**Root Cause & Upstream Fix (`vllm-project/vllm#71294`).** Passing `insecure=True` unconditionally overrode explicit `OTEL_EXPORTER_OTLP_TRACES_INSECURE=false` and `OTEL_EXPORTER_OTLP_INSECURE=false` settings for `http://` and scheme-less (`host:port`) collectors, while simply dropping the argument would silently switch existing scheme-less `localhost:4317` setups (with no env var set) to TLS. PR `#71294` delegates TLS resolution to the OpenTelemetry SDK whenever a scheme is present or an `INSECURE` env var is set, while keeping scheme-less endpoints without env vars plaintext by default (`9/9` unit tests passed; A/B verified against `origin/main`). See full case report: [`cases/CASE-015.md`](cases/CASE-015.md).
+
+---
+
+## 🔍 CASE-014: TensorRT-LLM `#23077` — Trace-Replay Steady-State Window End in Completion Order (PR `#23140`)
+
+**Background.** `NVIDIA/TensorRT-LLM#23077` reported that `compute_steady_state_window` in `examples/scaffolding/trace_replay/metrics.py` selected `end_s` by indexing `session_end_offset_s` in admission order (`admission_order[n_sessions - excl_count]`), pulling the drain phase into the steady-state window whenever earlier-admitted jobs finished after later-admitted jobs.
+
+**Root Cause & Upstream Fix (`NVIDIA/TensorRT-LLM#23140`).** Updated `compute_steady_state_window` to select `end_s = sorted(session_end_offset_s)[n_sessions - excl_count]` (completion order, turning `10.0s` into `4.0s` on the out-of-order reproducer) and added unit tests in `tests/unittest/scaffolding/test_trace_replay_metrics.py`. Verified locally (`3/3` passed) and approved by NVIDIA collaborator `@brnguyen2`. See full case report: [`cases/CASE-014.md`](cases/CASE-014.md).
 
 ---
 
@@ -171,9 +201,9 @@ An earlier version described Triton compile aborts for head sizes 96 / 192 and b
 ## 🛠️ Repository layout
 
 ```text
-├── cases/             # Per-case reports (CASE-001, CASE-003 through CASE-012)
+├── cases/             # Per-case reports (CASE-001, CASE-003 through CASE-016)
 ├── docs/assets/       # Terminal logs and before/after forensics
-├── harness/           # Reproducible test harnesses (repro_a_v2.py, mla_qh16_fp8_split_repro.py, repro_9670.py, repro_53652_fp8_padding.py, run_qsa_ring_test.py)
+├── harness/           # Reproducible test harnesses (repro_a_v2.py, mla_qh16_fp8_split_repro.py, repro_9670.py, repro_53652_fp8_padding.py, run_qsa_ring_test.py, repro_23077_steady_state_window.py, repro_71292_otel_grpc_tls.py, repro_71281_mooncake_hybrid_mtp.py)
 ├── results/           # Raw logs of 80/80 runs on gfx1100
 ├── telemetry/         # Run logs and GPU fault monitors
 └── setup_env.sh       # Environment configuration
