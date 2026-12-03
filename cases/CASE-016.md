@@ -1,6 +1,6 @@
 # CASE-016: vLLM `#71281` — Mooncake PD with One-Sided MTP Derives Incompatible Hybrid GDN/Attention KV Layouts
 
-- **Upstream Issue:** [`vllm-project/vllm#71281`](https://github.com/vllm-project/vllm/issues/71281) (Root cause & exact byte formula confirmed by issue author `@Luo-root`)
+- **Upstream Issue:** [`vllm-project/vllm#71281`](https://github.com/vllm-project/vllm/issues/71281) (Root cause & exact byte formula confirmed by issue author `@Luo-root`; triggered upstream PRs `#71336` and `#71467`)
 - **Layer / Subsystem:** Disaggregated P/D KV Transfer & Hybrid KV Allocator (`vllm/model_executor/layers/mamba/mamba_utils.py`, `vllm/distributed/kv_transfer/kv_connector/v1/mooncake/mooncake_connector.py`)
 
 ## Symptom & Root Cause
@@ -17,10 +17,10 @@ Static analysis (`main` @ `429733c`) proved that the `528` vs. `544` block sizes
 | **Total / `4096 B` per full-attn token** | `524` | `540` |
 | **Derived block size (rounded to multiple of 16)** | **`528`** (`2,162,688 B`) | **`544`** (`2,228,224 B`) |
 
-## Implications & Upstream Status
+## Implications & Upstream Impact
 
 1. **Decode-only MTP:** Forcing `--block-size 544` aligns outer attention page sizes, but GDN conv states still differ in tensor shape (`(8192, 3)` vs. `(8192, 7)`).
 2. **Prefill-only MTP:** `_prepare_transfer_regions` calls `_align_transfer_regions` with `allow_partial_layers=(meta.remote_pp_size != self.pp_size)` (`False` at `PP=1`), failing on the producer's unmatched MTP draft layer.
 3. **Handshake Blindness:** `layout_id` is a random `secrets.randbits` token rather than a config fingerprint, so incompatible P/D workers report healthy until the first request.
-4. **Confirmed Downstream Impact:** Issue author `@Luo-root` confirmed the exact derivation, dropped block-size forcing workarounds, and added a hybrid-model admission guard downstream while tracking upstream handshake diagnostics and `#70829` (`disable_draft_verification`).
+4. **Confirmed Downstream & Upstream Impact:** Issue author `@Luo-root` confirmed the exact derivation, dropped block-size forcing workarounds, added a downstream admission guard, and opened [`vllm-project/vllm#71336`](https://github.com/vllm-project/vllm/pull/71336) (speculative-depth handshake check), while `@WhiteJonas` opened [`vllm-project/vllm#71467`](https://github.com/vllm-project/vllm/pull/71467) (per-layer Mamba shape/dtype/alignment check) referencing our `528/544` derivation.
 - Standalone CPU harness: [`harness/repro_71281_mooncake_hybrid_mtp.py`](../harness/repro_71281_mooncake_hybrid_mtp.py).
