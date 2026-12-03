@@ -67,7 +67,6 @@ Cross-architecture comparison:
 
 ## Delta to upstream PR `#54013`
 
-Per its title, `#54013` lowers `num_stages` for MLA decode with fp8 KV on small-shared-memory GPUs (a static condition). The lab patch instead detects the overflow when it happens and falls back to `num_stages=1`, with a warning, independent of dtype or architecture. Trade-off: a one-time failed compile per tile and a log line, versus no hard-coded device/dtype assumption. *(Verify against the actual `#54013` diff before publishing.)*
 
 ## Open items
 
