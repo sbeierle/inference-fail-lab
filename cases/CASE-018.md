@@ -1,6 +1,6 @@
 # CASE-018: flashinfer#10455 – Lost In-Place `s` Updates & Strided `mask` Reads in `merge_state_in_place`
 
-[? Full Case Registry (README)](../README.md)
+[← Full Case Registry (README)](../README.md)
 
 - **Ticket:** https://github.com/flashinfer-ai/flashinfer/issues/10455
 - **Fix PR:** https://github.com/flashinfer-ai/flashinfer/pull/10489 (`OPEN`, branch `fix/cascade-merge-state-in-place-validation`, commit `b6c64aad8`)
