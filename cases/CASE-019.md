@@ -1,6 +1,6 @@
-# CASE-019: flashinfer#10436 ? Silent Synchronization Corruption When Sharing `split_barriers` Across Plans with Separate `launch_epochs`
+# CASE-019: flashinfer#10436 – Silent Synchronization Corruption When Sharing `split_barriers` Across Plans with Separate `launch_epochs`
 
-[? Full Case Registry (README)](../README.md)
+[← Full Case Registry (README)](../README.md)
 
 - **Ticket:** https://github.com/flashinfer-ai/flashinfer/issues/10436
 - **Fix PR:** https://github.com/flashinfer-ai/flashinfer/pull/10498 (`OPEN`, branch `fix/mega-mhc-split-barriers-require-shared-epochs`, commit `68cccc06c` on `upstream/main` `8b48bee9f`)
@@ -9,7 +9,7 @@
 
 ## Root Cause
 1. **Unvalidated `split_barriers` / `launch_epochs` pairing:** Generated Mega-mHC kernels stamp barrier lines with `(launch_epochs[bid] + 1) * 128` and alternate arrival-counter parities via `launch_epochs[bid] % 2` to avoid host resets between launches. While PR `#7113` added `_claim_launch_epochs` to enforce grid agreement across plans sharing `launch_epochs`, `MegaMHCPlan.__init__` checked `split_barriers` only for dtype, shape, device, and contiguity.
-2. **Stale barrier tag acceptance across independent epoch counters:** When Plan B shared Plan A's `split_barriers` while retaining its own `launch_epochs` (starting at `0`), B's first launch expected tag `128`?matching the completed stamp left by A's first launch?allowing B's readers to bypass synchronization and read stale intermediate data (`315/320` corrupted rows at `320` tokens on B300 without raising an error).
+2. **Stale barrier tag acceptance across independent epoch counters:** When Plan B shared Plan A's `split_barriers` while retaining its own `launch_epochs` (starting at `0`), B's first launch expected tag `128`—matching the completed stamp left by A's first launch—allowing B's readers to bypass synchronization and read stale intermediate data (`315/320` corrupted rows at `320` tokens on B300 without raising an error).
 
 ## Fix & Verification
 - **Ownership & storage guard (`flashinfer/experimental/deepgemm_mega_mhc/mega_mhc.py`, `flashinfer/mega_mhc.py`):** Added `_claim_split_barriers(plan, split_barriers, launch_epochs)` alongside `_claim_launch_epochs`. Every plan registers its `split_barriers` storage (caller-owned or internal) together with its `launch_epochs` storage key via weak references; sharing `split_barriers` across live plans with different `launch_epochs` raises `ValueError`, sliced/offset views (`storage_offset() != 0` or partial storage) are refused, and docstrings specify zeroing `split_barriers` before re-pairing it with fresh `launch_epochs` once live owners are collected. Checked via `git grep` that no in-tree caller passes `split_barriers` explicitly.

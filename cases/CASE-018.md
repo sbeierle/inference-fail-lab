@@ -1,4 +1,4 @@
-# CASE-018: flashinfer#10455 ? Lost In-Place `s` Updates & Strided `mask` Reads in `merge_state_in_place`
+# CASE-018: flashinfer#10455 – Lost In-Place `s` Updates & Strided `mask` Reads in `merge_state_in_place`
 
 [? Full Case Registry (README)](../README.md)
 
