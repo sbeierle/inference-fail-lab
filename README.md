@@ -31,6 +31,7 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 
 | Case | Target | Subsystem | What was observed | Status |
 |---|---|---|---|---|
+| [**CASE-018**](cases/CASE-018.md) | NVIDIA CUDA (`flashinfer/cascade.py`, `csrc/cascade.cu`) | FlashInfer `merge_state_in_place`, issue `#10455` -> PR `#10489` | **Silent `mutates_args` Drop & Strided `mask` Read (PR `#10489`):** Traced lost in-place `s` updates for `float16`/`bfloat16` to unconditional `s = s.to(torch.float32)` allocating a discarded copy despite `mutates_args=("v", "s")`, plus unchecked `uint8_t*` byte-stride reads on strided/wider `mask` tensors in `csrc/cascade.cu`; enforced `float32` `s` and contiguous 1-byte `bool`/`uint8` `mask` guards in Python and C++, verified `8/8` on CPU (`ruff` + CodeRabbit `0` issues). | ?? PR `#10489` Open (`8/8` CPU + API Check Verified) |
 | [**CASE-017**](cases/CASE-017.md) | NVIDIA Consumer / Workstation (`SM89` RTX 4090 measured; `SM120` / `SM121` GB10 upstream) | vLLM `triton_decode_attention.py` + `jit_warmup_triton_helper.py`, issues `#53748` / `#60172` | **Triton MLA Decode fp8 KV Shared-Memory Overflow (`102,400 > 101,376 B`):** RTX 4090 A/B on `_fwd_grouped_kernel_stage1` (MLA `Lk=576`, fp8 KV): `OutOfResources` unpatched → `num_stages=1`, `83,968 B` patched; bf16 control keeps `num_stages=2` (`56,320 B`); upstream test file `145 passed / 147 skipped` with `--runxfail` (5 strict-xfail `#53748` cases now pass). Earlier claim of unguarded MHA launches refuted (`1–2 KiB` SMEM). | 🟢 GPU A/B Verified on `sm_89` (`a4da6a8`, no upstream PR) |
 | [**CASE-016**](cases/CASE-016.md) | Disaggregated P/D (RTX 4090 / Hybrid GDN) | vLLM `MooncakeConnector` + `mamba_utils.py`, issue `#71281` | **One-Sided MTP Hybrid GDN Conv-State Byte Mismatch (`528` vs. `544`):** Proved `Qwen/Qwen3.5-4B` derives `528 * 4096` (`2,162,688 B`, `num_spec=0`) vs. `544 * 4096` (`2,228,224 B`, `num_spec=4`) from GDN conv-state `(8192, 3+n)`; confirmed downstream and adopted in upstream PRs `#71336` & `#71467`. | 🟢 Root Cause Confirmed -> Upstream `#71336` / `#71467` |
 | [**CASE-015**](cases/CASE-015.md) | OpenTelemetry gRPC Collector (CPU / Network) | vLLM `vllm/tracing/otel.py` (`get_span_exporter`), issue `#71292` | **OTLP gRPC Hardcoded `insecure=True` Override (PR `#71294` @ `be3c23a`):** Delegated TLS/insecure selection to the OpenTelemetry SDK while preserving plaintext defaults for `host:port`, `grpc://`, and `dns:///` (`15/15` unit tests passed; `5/15` failed against `origin/main`). | 🟢 `15/15` A/B Verified (PR `#71294` Open) |
@@ -48,6 +49,14 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 | [**CASE-003**](cases/CASE-003.md) | AMD RDNA3 (`gfx1100`) | Triton decode kernel, direct call | Compile aborts, traced to our harness, not to the vLLM launcher | ⚪ Withdrawn as a vLLM bug |
 | **CASE-002** | NVIDIA Blackwell (`GB300` / SM 10.3) | vLLM `TRITON_MLA` | Batch invariance violation via chunked LSE rescaling | 🟡 Triage (no standalone report file yet) |
 | [**CASE-001**](cases/CASE-001.md) | NVIDIA Grace-Blackwell (`GB10`) | Chunked prefill scheduler | Deadlock on `FULL_AND_PIECEWISE` attention | 🟡 Benchmarking, not re-reviewed in this revision |
+
+---
+
+## ?? CASE-018: FlashInfer `#10455` ? Lost In-Place `s` Updates & Strided `mask` Reads in `merge_state_in_place` (PR `#10489`)
+
+**Background.** `flashinfer-ai/flashinfer#10455` reported that `flashinfer.merge_state_in_place(v, s, v_other, s_other, mask=...)` silently leaves `s` unmodified when `s.dtype != torch.float32` (while mutating `v`) and skips active sequences when passed a strided `mask` view such as `mask_table[:, 0]`.
+
+**Root Cause & Upstream Fix (`flashinfer-ai/flashinfer#10489`).** Despite registering `mutates_args=("v", "s")` for `torch.compile`, `flashinfer/cascade.py` executed `s = s.to(torch.float32)`, creating a temporary copy that received the kernel updates and was discarded on return; meanwhile `csrc/cascade.cu` cast `mask.value().data_ptr()` straight to `uint8_t*` without checking contiguity or 1-byte element width (`dl_bool` / `dl_uint8`). PR `#10489` rejects non-`float32` `s` and non-contiguous/non-byte `mask` tensors in both Python and C++, updates the docstrings, and adds CPU validation tests plus CUDA regression tests (`8/8` CPU tests, `ruff`, `API compatibility`, and CodeRabbit review with `0` issues passed; C++/CUDA compilation and GPU execution delegated to upstream CI). See full case report: [`cases/CASE-018.md`](cases/CASE-018.md).
 
 ---
 
@@ -217,7 +226,7 @@ An earlier version described Triton compile aborts for head sizes 96 / 192 and b
 ## 🛠️ Repository layout
 
 ```text
-├── cases/             # Per-case reports (CASE-001, CASE-003 through CASE-017)
+├── cases/             # Per-case reports (CASE-001, CASE-003 through CASE-018)
 ├── docs/assets/       # Terminal logs and before/after forensics
 ├── harness/           # Reproducible test harnesses (repro_a_v2.py, mla_qh16_fp8_split_repro.py, repro_9670.py, repro_53652_fp8_padding.py, run_qsa_ring_test.py, repro_23077_steady_state_window.py, repro_71292_otel_grpc_tls.py, repro_71281_mooncake_hybrid_mtp.py, repro_53748_triton_decode_smem.py)
 ├── results/           # Raw logs of 80/80 runs on gfx1100
