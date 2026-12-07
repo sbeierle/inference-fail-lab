@@ -31,6 +31,7 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 
 | Case | Target | Subsystem | What was observed | Status |
 |---|---|---|---|---|
+| [**CASE-019**](cases/CASE-019.md) | NVIDIA Blackwell (`SM100` / `SM103`, `mega_mhc.py`) | FlashInfer `[CAKE]` `MegaMHCPlan` (`split_barriers` / `launch_epochs`), issue `#10436` -> PR `#10498` | **Shared `split_barriers` with Separate `launch_epochs` (PR `#10498`):** Traced `315/320` silent wrong rows on alternating B300 plans to unguarded `split_barriers` sharing across independent `launch_epochs` counters (both starting at epoch `0`, colliding on barrier stamp `(0 + 1) * 128`); added `_claim_split_barriers` weakref storage/epoch-pairing guard + whole-storage check and updated docstrings (`3/3` Linux CPU tests + `ruff` verified; `SM100`/`SM103` CI pending). | ?? PR `#10498` Open (`3/3` CPU + Ruff Verified) |
 | [**CASE-018**](cases/CASE-018.md) | NVIDIA CUDA (`flashinfer/cascade.py`, `csrc/cascade.cu`) | FlashInfer `merge_state_in_place`, issue `#10455` -> PR `#10489` | **Silent `mutates_args` Drop & Strided `mask` Read (PR `#10489`):** Traced lost in-place `s` updates for `float16`/`bfloat16` to unconditional `s = s.to(torch.float32)` allocating a discarded copy despite `mutates_args=("v", "s")`, plus unchecked `uint8_t*` byte-stride reads on strided/wider `mask` tensors in `csrc/cascade.cu`; enforced `float32` `s` and contiguous 1-byte `bool`/`uint8` `mask` guards in Python and C++, verified `8/8` on CPU (`ruff` + CodeRabbit `0` issues). | ?? PR `#10489` Open (`8/8` CPU + API Check Verified) |
 | [**CASE-017**](cases/CASE-017.md) | NVIDIA Consumer / Workstation (`SM89` RTX 4090 measured; `SM120` / `SM121` GB10 upstream) | vLLM `triton_decode_attention.py` + `jit_warmup_triton_helper.py`, issues `#53748` / `#60172` | **Triton MLA Decode fp8 KV Shared-Memory Overflow (`102,400 > 101,376 B`):** RTX 4090 A/B on `_fwd_grouped_kernel_stage1` (MLA `Lk=576`, fp8 KV): `OutOfResources` unpatched → `num_stages=1`, `83,968 B` patched; bf16 control keeps `num_stages=2` (`56,320 B`); upstream test file `145 passed / 147 skipped` with `--runxfail` (5 strict-xfail `#53748` cases now pass). Earlier claim of unguarded MHA launches refuted (`1–2 KiB` SMEM). | 🟢 GPU A/B Verified on `sm_89` (`a4da6a8`, no upstream PR) |
 | [**CASE-016**](cases/CASE-016.md) | Disaggregated P/D (RTX 4090 / Hybrid GDN) | vLLM `MooncakeConnector` + `mamba_utils.py`, issue `#71281` | **One-Sided MTP Hybrid GDN Conv-State Byte Mismatch (`528` vs. `544`):** Proved `Qwen/Qwen3.5-4B` derives `528 * 4096` (`2,162,688 B`, `num_spec=0`) vs. `544 * 4096` (`2,228,224 B`, `num_spec=4`) from GDN conv-state `(8192, 3+n)`; confirmed downstream and adopted in upstream PRs `#71336` & `#71467`. | 🟢 Root Cause Confirmed -> Upstream `#71336` / `#71467` |
@@ -49,6 +50,14 @@ The lab reproduces such cases on bare-metal hardware and compares against an FP3
 | [**CASE-003**](cases/CASE-003.md) | AMD RDNA3 (`gfx1100`) | Triton decode kernel, direct call | Compile aborts, traced to our harness, not to the vLLM launcher | ⚪ Withdrawn as a vLLM bug |
 | **CASE-002** | NVIDIA Blackwell (`GB300` / SM 10.3) | vLLM `TRITON_MLA` | Batch invariance violation via chunked LSE rescaling | 🟡 Triage (no standalone report file yet) |
 | [**CASE-001**](cases/CASE-001.md) | NVIDIA Grace-Blackwell (`GB10`) | Chunked prefill scheduler | Deadlock on `FULL_AND_PIECEWISE` attention | 🟡 Benchmarking, not re-reviewed in this revision |
+
+---
+
+## ?? CASE-019: FlashInfer `#10436` ? Silent Synchronization Corruption When Sharing `split_barriers` Across Plans with Separate `launch_epochs` (PR `#10498`)
+
+**Background.** `flashinfer-ai/flashinfer#10436` reported that when `MegaMHCPlan` B shares Plan A's `split_barriers` buffer while keeping its own `launch_epochs` tensor, alternating calls on a single CUDA stream silently return corrupted rows (`315/320` at `320` tokens on B300) without raising an error.
+
+**Root Cause & Upstream Fix (`flashinfer-ai/flashinfer#10498`).** Mega-mHC kernels stamp barrier lines with `(launch_epochs[bid] + 1) * 128` and double-buffer arrival counts via `launch_epochs[bid] % 2`. With separate `launch_epochs` counters both starting at `0`, B's first launch expects tag `128` and accepts the stale completed stamp left by A's first launch before B's splits finish. PR `#10498` adds `_claim_split_barriers` (modeled on `#7113`'s `_claim_launch_epochs`) to refuse sharing `split_barriers` across live plans with different `launch_epochs` or sliced/offset storage views, documents zeroing reused barriers once owners are collected, and adds CPU unit tests (`3/3` passed on Linux `x86_64`) plus `SM100`/`SM103` GPU regression tests. See full case report: [`cases/CASE-019.md`](cases/CASE-019.md).
 
 ---
 
@@ -226,7 +235,7 @@ An earlier version described Triton compile aborts for head sizes 96 / 192 and b
 ## 🛠️ Repository layout
 
 ```text
-├── cases/             # Per-case reports (CASE-001, CASE-003 through CASE-018)
+├── cases/             # Per-case reports (CASE-001, CASE-003 through CASE-019)
 ├── docs/assets/       # Terminal logs and before/after forensics
 ├── harness/           # Reproducible test harnesses (repro_a_v2.py, mla_qh16_fp8_split_repro.py, repro_9670.py, repro_53652_fp8_padding.py, run_qsa_ring_test.py, repro_23077_steady_state_window.py, repro_71292_otel_grpc_tls.py, repro_71281_mooncake_hybrid_mtp.py, repro_53748_triton_decode_smem.py)
 ├── results/           # Raw logs of 80/80 runs on gfx1100
