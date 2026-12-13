@@ -82,3 +82,22 @@ Cross-architecture comparison:
 * GPU log: `harness/case017_gpu_rtx4090.log`
 * Probe: `/tmp/smem_probe.py` (hooks `JITFunction.run`, reads `CompiledKernel.metadata.shared`)
 * CPU/mock harness: `harness/repro_53748_triton_decode_smem.py`
+
+## Status & Upstream Resolution
+
+- **Status:** `CLOSED — Upstream Consolidated`
+- **Upstream Issue:** `vllm-project/vllm#53748` (revived from `stale` via `sm_89` cross-architecture telemetry)
+- **Active Upstream Fix PR:** `vllm-project/vllm#54013` (`bojiang3` — dtype/smem-aware `num_stages` guard)
+- **Superseded Duplicate PR:** `vllm-project/vllm#61068` (`hikaru0706` — runtime `OutOfResources` fallback on `sm_120` RTX 5070; closed as duplicate of `#54013` after consolidating test runs)
+- **CI Reference:** `91346e7` (`afierka-intel` — 5 `xfail` cases in `test_decode_attention_mla_tensor_descriptor` verified as `XPASS` under `num_stages=1`)
+
+### Cross-Architecture Root-Cause Summary
+
+| Architecture / GPU | `shared_memory_per_block_optin` | `fp8` (`num_stages=2`) | `fp8` (`num_stages=1`) | `bf16` (`num_stages=2`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Ada (`sm_89`, RTX 4090)** | `101,376 B` | `102,400 B` (Fail) | `83,968 B` (`max\|diff\|=0`) | `56,320 B` (Pass) |
+| **Blackwell (`sm_120`, RTX PRO 6000 / 5070)** | `101,376 B` | `102,400 B` (Fail) | `83,968 B` (Pass) | `63,488 B` (Pass) |
+| **Blackwell (`sm_121`, DGX Spark GB10)** | `101,376 B` | `102,400 B` (Fail) | `83,968 B` (Pass) | `63,488 B` (Pass) |
+
+- **Takeaway:** The `1,024 B` shared-memory overflow in `_decode_grouped_att_m_fwd` is strictly triggered by `TRITON_MLA` (`Lk=576`, `BLOCK_DMODEL=512`, `BLOCK_DPE=64`) combined with `--kv-cache-dtype fp8` on `101,376 B` opt-in smem GPUs. A blanket `or is_mla` guard would unnecessarily degrade `bf16` MLA decode (`num_stages=2` fits with over `37 KB` margin).
+- **Operator Mitigation (until `#54013` lands in a release):** Either keep `--kv-cache-dtype auto` (`bf16`) on `sm_89`/`sm_120`/`sm_121`, or restrict `num_stages = 1` in `vllm/v1/attention/ops/triton_decode_attention.py` specifically to the `is_mla` + `fp8` KV cache path.
